@@ -1,0 +1,40 @@
+services:
+  db:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks: [hms_private]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+  api:
+    build: ../backend
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
+      HMS_SECRET: ${HMS_SECRET:-development-only-change-this-secret}
+    ports:
+      - "8000:8000"
+    networks: [hms_private]
+  frontend:
+    build: ../frontend
+    restart: unless-stopped
+    depends_on: [api]
+    ports:
+      - "5173:80"
+    networks: [hms_private]
+volumes:
+  postgres_data:
+networks:
+  hms_private:
+    driver: bridge
