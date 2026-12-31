@@ -44,13 +44,13 @@ function App() {
 
   const allTabs = [
     ['workflow','Care workflow'], ['dashboard','Overview'], ['patients','Patients'], ['appointments','Appointments'], ['encounters','Consultation'],
-    ['prescriptions','Prescriptions'], ['pharmacy','Pharmacy'], ['lab','Laboratory'], ['billing','Billing'], ['reports','Reports'], ['audit','Audit']
+    ['prescriptions','Prescriptions'], ['pharmacy','Pharmacy'], ['lab','Laboratory'], ['billing','Billing'], ['reports','Reports'], ['audit','Audit'], ['setup','Setup']
   ];
   const roleTabs: Record<string,string[]> = {
     doctor:['workflow','dashboard','patients','appointments','encounters','prescriptions','lab','billing','reports'],
     pharmacist:['workflow','dashboard','patients','pharmacy','billing','reports'],
     lab:['workflow','dashboard','patients','lab','reports'],
-    admin:['workflow','dashboard','patients','appointments','encounters','prescriptions','pharmacy','lab','billing','reports','audit']
+    admin:['workflow','dashboard','patients','appointments','encounters','prescriptions','pharmacy','lab','billing','reports','audit','setup']
   };
   const tabs=allTabs.filter(([id])=>{const role=user?.role;return role ? (roleTabs[role]?.includes(id) || role==='admin') : false;});
 
@@ -81,13 +81,14 @@ function App() {
         {tab === 'billing' && <Billing api={api} />}
         {tab === 'reports' && <Reports api={api} />}
         {tab === 'audit' && <Audit api={api} />}
+        {tab === 'setup' && <Setup api={api} />}
         {tab === 'workflow' && <CareWorkflow api={api} activePatient={activePatient} setActivePatient={setActivePatient} setTab={setTab} />}
       </div>
     </section>
   </main>;
 }
 
-function icon(id:string) { const map:Dict={workflow:'→',dashboard:'⌂',patients:'♙',appointments:'▦',encounters:'⌕',prescriptions:'Rx',pharmacy:'✚',lab:'⚗',billing:'₹',reports:'▥',audit:'✓'}; return map[id]; }
+function icon(id:string) { const map:Dict={workflow:'→',dashboard:'⌂',patients:'♙',appointments:'▦',encounters:'⌕',prescriptions:'Rx',pharmacy:'✚',lab:'⚗',billing:'₹',reports:'▥',audit:'✓',setup:'⚙'}; return map[id]; }
 
 function AuthConfigurationError() {
   return <main className="login-page"><section className="login-box"><div className="login-box-inner">
@@ -544,6 +545,23 @@ function CareWorkflow({api,activePatient,setActivePatient,setTab}:{api:(p:string
    </div>
  </Page>;
 }
+function Setup({api}:{api:(p:string,o?:RequestInit)=>Promise<any>}) {
+  const [depts,setDepts]=useState<Dict[]>([]); const [pracs,setPracs]=useState<Dict[]>([]); const [tests,setTests]=useState<Dict[]>([]);
+  const [show,setShow]=useState(''); const [error,setError]=useState('');
+  async function load(){setDepts(await api('/departments'));setPracs(await api('/practitioners'));setTests(await api('/lab/tests'));} useEffect(()=>{load()},[]);
+  async function submit(path:string,e:React.FormEvent<HTMLFormElement>){e.preventDefault();setError('');const d:Dict=Object.fromEntries(new FormData(e.currentTarget) as any);if(d.price!==undefined)d.price=Number(d.price||0);try{await api(path,{method:'POST',body:JSON.stringify(d)});setShow('');load();}catch(err:any){setError(err.message);}}
+  const bar=(label:string,key:string)=><div className="page-head"><h3>{label}</h3><button className="primary" onClick={()=>{setError('');setShow(key)}}>＋ Add</button></div>;
+  return <Page title="Clinic setup">
+    <div className="safety-note">Add departments first, then doctors, then lab tests. These are needed before booking appointments or lab orders.</div>
+    {bar('Departments','dept')}<Table columns={[['Code','code'],['Name','name']]} rows={depts}/>
+    {bar('Doctors','prac')}<Table columns={[['Name','full_name'],['Qualification','qualification'],['Department','department']]} rows={pracs.map(p=>({...p,qualification:p.qualification||'—',department:depts.find(d=>d.id===p.department_id)?.name||'—'}))}/>
+    {bar('Lab tests','test')}<Table columns={[['Code','test_code'],['Test','test_name'],['Specimen','specimen_type'],['Price','price']]} rows={tests.map(t=>({...t,specimen_type:t.specimen_type||'—'}))}/>
+    {show==='dept'&&<Modal title="Add department" close={()=>setShow('')}><form className="grid-form" onSubmit={e=>submit('/departments',e)}><Field label="Code" name="code" required/><Field label="Name" name="name" required/>{error&&<div className="error span">{error}</div>}<button className="primary span">Save</button></form></Modal>}
+    {show==='prac'&&<Modal title="Add doctor" close={()=>setShow('')}><form className="grid-form" onSubmit={e=>submit('/practitioners',e)}><Field label="Full name" name="full_name" required/><Field label="Qualification" name="qualification"/><Select label="Department" name="department_id" options={depts.map(d=>[d.id,d.name])} required/>{error&&<div className="error span">{error}</div>}<button className="primary span">Save</button></form></Modal>}
+    {show==='test'&&<Modal title="Add lab test" close={()=>setShow('')}><form className="grid-form" onSubmit={e=>submit('/lab/tests',e)}><Field label="Code" name="test_code" required/><Field label="Test name" name="test_name" required/><Field label="Specimen" name="specimen_type"/><Field label="Price" name="price" type="number"/>{error&&<div className="error span">{error}</div>}<button className="primary span">Save</button></form></Modal>}
+  </Page>;
+}
+
 function Modal({title,close,children}:{title:string;close:()=>void;children:React.ReactNode}){return <div className="modal-backdrop"><section className="modal"><div className="modal-head"><h3>{title}</h3><button onClick={close}>×</button></div>{children}</section></div>}
 function Field({label,name,type='text',required=false}:{label:string;name:string;type?:string;required?:boolean}){return <label>{label}<input name={name} type={type} required={required}/></label>}
 function Select({label,name,options,required=false}:{label:string;name:string;options:any[];required?:boolean}){return <label>{label}<select name={name} required={required}><option value="">Select…</option>{options.map(o=>{const value=Array.isArray(o)?o[0]:o;const text=Array.isArray(o)?o[1]:o;return <option key={value} value={value}>{text}</option>})}</select></label>}

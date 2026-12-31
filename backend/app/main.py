@@ -262,6 +262,24 @@ class InvoiceIn(BaseModel):
     invoice_type: str = Field(pattern="^(consultation|lab|other)$")
 
 
+class DepartmentIn(BaseModel):
+    code: str = Field(min_length=1, max_length=20)
+    name: str = Field(min_length=1, max_length=100)
+
+
+class PractitionerIn(BaseModel):
+    full_name: str = Field(min_length=1, max_length=100)
+    qualification: Optional[str] = None
+    department_id: str
+
+
+class LabTestIn(BaseModel):
+    test_code: str = Field(min_length=1, max_length=30)
+    test_name: str = Field(min_length=1, max_length=120)
+    specimen_type: Optional[str] = None
+    price: float = Field(default=0, ge=0)
+
+
 class StockAdjustmentIn(BaseModel):
     quantity_delta: float
     reason: str = Field(min_length=3, max_length=300)
@@ -505,6 +523,51 @@ def practitioners(db: Session = Depends(get_db), user: User = Depends(current_us
 @app.get("/api/v1/departments")
 def departments(db: Session = Depends(get_db), user: User = Depends(current_user)):
     return [row_dict(r) for r in scoped(db, Department, user).all()]
+
+
+def require_admin(user: User):
+    if user.role != "admin":
+        raise HTTPException(403, "Administrator role required")
+
+
+@app.post("/api/v1/departments")
+def create_department(data: DepartmentIn, db: Session = Depends(get_db), user: User = Depends(current_user)):
+    require_admin(user)
+    code = data.code.strip().upper()
+    if scoped(db, Department, user).filter(Department.code == code).first():
+        raise HTTPException(409, "Department code already exists")
+    dept = Department(clinic_id=tenant_id(user), code=code, name=data.name.strip())
+    db.add(dept); db.flush()
+    audit(db, user.username, "create", "department", dept.id, f"Department {code} created", tenant_id(user))
+    db.commit(); db.refresh(dept)
+    return row_dict(dept)
+
+
+@app.post("/api/v1/practitioners")
+def create_practitioner(data: PractitionerIn, db: Session = Depends(get_db), user: User = Depends(current_user)):
+    require_admin(user)
+    if not scoped(db, Department, user).filter(Department.id == data.department_id).first():
+        raise HTTPException(404, "Department not found")
+    prac = Practitioner(clinic_id=tenant_id(user), full_name=data.full_name.strip(),
+                        qualification=(data.qualification or "").strip() or None, department_id=data.department_id)
+    db.add(prac); db.flush()
+    audit(db, user.username, "create", "practitioner", prac.id, f"Practitioner {prac.full_name} created", tenant_id(user))
+    db.commit(); db.refresh(prac)
+    return row_dict(prac)
+
+
+@app.post("/api/v1/lab/tests")
+def create_lab_test(data: LabTestIn, db: Session = Depends(get_db), user: User = Depends(current_user)):
+    require_admin(user)
+    code = data.test_code.strip().upper()
+    if scoped(db, LabTest, user).filter(LabTest.test_code == code).first():
+        raise HTTPException(409, "Test code already exists")
+    test = LabTest(clinic_id=tenant_id(user), test_code=code, test_name=data.test_name.strip(),
+                   specimen_type=(data.specimen_type or "").strip() or None, price=data.price)
+    db.add(test); db.flush()
+    audit(db, user.username, "create", "lab_test", test.id, f"Lab test {code} created", tenant_id(user))
+    db.commit(); db.refresh(test)
+    return row_dict(test)
 
 
 @app.get("/api/v1/appointments")
