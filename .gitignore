@@ -1,0 +1,14 @@
+# Secrets and local data: never commit these
+.env
+.env.local
+.hms_secret
+*.db
+
+# Dependencies and build output
+.venv/
+node_modules/
+dist/
+__pycache__/
+*.tsbuildinfo
+*.log
+*.zip
