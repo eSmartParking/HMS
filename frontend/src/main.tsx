@@ -3,7 +3,9 @@ import { createRoot } from 'react-dom/client';
 import { requestStaffOtp, staffAuthConfig, supabaseConfig, verifyStaffOtp, type SupabaseConfig } from './staff-auth';
 import './style.css';
 
-const API = (import.meta.env.VITE_API_URL || 'http://127.0.0.1:8000/api/v1').replace(/\/+$/, '');
+// Public API address (not a secret). Production builds fall back to the Render service if VITE_API_URL is empty.
+const API = ((import.meta.env.VITE_API_URL || '').trim()
+  || (import.meta.env.PROD ? 'https://hms-1c4g.onrender.com/api/v1' : 'http://127.0.0.1:8000/api/v1')).replace(/\/+$/, '');
 const AUTH = staffAuthConfig(import.meta.env);
 const REGISTRATION = AUTH.mode === 'password' ? supabaseConfig(import.meta.env) : null;
 type Dict = Record<string, any>;
