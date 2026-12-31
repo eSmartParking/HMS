@@ -4,7 +4,10 @@ import { requestStaffOtp, staffAuthConfig, supabaseConfig, verifyStaffOtp, type 
 import './style.css';
 
 // Public API address (not a secret). Production builds fall back to the Render service if VITE_API_URL is empty.
-const API = ((import.meta.env.VITE_API_URL || '').trim()
+// A localhost address can never work on the deployed site, so production builds ignore it.
+const CONFIGURED_API = (import.meta.env.VITE_API_URL || '').trim();
+const USABLE_API = import.meta.env.PROD && /^https?:\/\/(127\.0\.0\.1|localhost)([:/]|$)/i.test(CONFIGURED_API) ? '' : CONFIGURED_API;
+const API = (USABLE_API
   || (import.meta.env.PROD ? 'https://hms-1c4g.onrender.com/api/v1' : 'http://127.0.0.1:8000/api/v1')).replace(/\/+$/, '');
 const AUTH = staffAuthConfig(import.meta.env);
 const REGISTRATION = AUTH.mode === 'password' ? supabaseConfig(import.meta.env) : null;
