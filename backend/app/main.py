@@ -284,6 +284,29 @@ class LabTestIn(BaseModel):
     price: float = Field(default=0, ge=0)
 
 
+class PatientUpdate(BaseModel):
+    first_name: str = Field(min_length=1, max_length=100)
+    last_name: str = Field(min_length=1, max_length=100)
+    date_of_birth: date
+    sex: str = Field(pattern="^(female|male|intersex|unknown)$")
+    phone: Optional[str] = None
+    address: Optional[str] = None
+    blood_group: Optional[str] = None
+    allergies: Optional[str] = None
+
+
+class MedicineUpdate(BaseModel):
+    # Stock is not edited here; it changes only through sales and inventory adjustments.
+    sku: str = Field(min_length=1, max_length=60)
+    brand_name: str = Field(min_length=1, max_length=120)
+    generic_name: Optional[str] = None
+    strength: Optional[str] = None
+    dosage_form: Optional[str] = None
+    mrp: float = Field(default=0, ge=0)
+    selling_rate: float = Field(default=0, ge=0)
+    expiry_date: Optional[date] = None
+
+
 class StockAdjustmentIn(BaseModel):
     quantity_delta: float
     reason: str = Field(min_length=3, max_length=300)
@@ -528,6 +551,18 @@ def create_patient(data: PatientIn, db: Session = Depends(get_db), user: User = 
     return row_dict(patient)
 
 
+@app.put("/api/v1/patients/{patient_id}")
+def update_patient(patient_id: str, data: PatientUpdate, db: Session = Depends(get_db), user: User = Depends(current_user)):
+    patient = scoped(db, Patient, user).filter(Patient.id == patient_id).first()
+    if not patient: raise HTTPException(404, "Patient not found")
+    for key, value in data.model_dump().items():
+        setattr(patient, key, value.strip() or None if isinstance(value, str) and key not in ("first_name", "last_name", "sex") else value)
+    patient.first_name = data.first_name.strip(); patient.last_name = data.last_name.strip()
+    audit(db, user.username, "update", "patient", patient.id, f"Patient {patient.patient_number} updated", tenant_id(user))
+    db.commit(); db.refresh(patient)
+    return row_dict(patient)
+
+
 @app.get("/api/v1/practitioners")
 def practitioners(db: Session = Depends(get_db), user: User = Depends(current_user)):
     return [row_dict(r) for r in scoped(db, Practitioner, user).all()]
@@ -579,6 +614,51 @@ def create_lab_test(data: LabTestIn, db: Session = Depends(get_db), user: User =
                    specimen_type=(data.specimen_type or "").strip() or None, price=data.price)
     db.add(test); db.flush()
     audit(db, user.username, "create", "lab_test", test.id, f"Lab test {code} created", tenant_id(user))
+    db.commit(); db.refresh(test)
+    return row_dict(test)
+
+
+@app.put("/api/v1/departments/{department_id}")
+def update_department(department_id: str, data: DepartmentIn, db: Session = Depends(get_db), user: User = Depends(current_user)):
+    require_admin(user)
+    dept = scoped(db, Department, user).filter(Department.id == department_id).first()
+    if not dept: raise HTTPException(404, "Department not found")
+    code = data.code.strip().upper()
+    if scoped(db, Department, user).filter(Department.code == code, Department.id != dept.id).first():
+        raise HTTPException(409, "Department code already exists")
+    dept.code = code; dept.name = data.name.strip()
+    audit(db, user.username, "update", "department", dept.id, f"Department {code} updated", tenant_id(user))
+    db.commit(); db.refresh(dept)
+    return row_dict(dept)
+
+
+@app.put("/api/v1/practitioners/{practitioner_id}")
+def update_practitioner(practitioner_id: str, data: PractitionerIn, db: Session = Depends(get_db), user: User = Depends(current_user)):
+    require_admin(user)
+    prac = scoped(db, Practitioner, user).filter(Practitioner.id == practitioner_id).first()
+    if not prac: raise HTTPException(404, "Practitioner not found")
+    if not scoped(db, Department, user).filter(Department.id == data.department_id).first():
+        raise HTTPException(404, "Department not found")
+    prac.full_name = data.full_name.strip()
+    prac.qualification = (data.qualification or "").strip() or None
+    prac.department_id = data.department_id
+    audit(db, user.username, "update", "practitioner", prac.id, f"Practitioner {prac.full_name} updated", tenant_id(user))
+    db.commit(); db.refresh(prac)
+    return row_dict(prac)
+
+
+@app.put("/api/v1/lab/tests/{test_id}")
+def update_lab_test(test_id: str, data: LabTestIn, db: Session = Depends(get_db), user: User = Depends(current_user)):
+    require_admin(user)
+    test = scoped(db, LabTest, user).filter(LabTest.id == test_id).first()
+    if not test: raise HTTPException(404, "Lab test not found")
+    code = data.test_code.strip().upper()
+    if scoped(db, LabTest, user).filter(LabTest.test_code == code, LabTest.id != test.id).first():
+        raise HTTPException(409, "Test code already exists")
+    test.test_code = code; test.test_name = data.test_name.strip()
+    test.specimen_type = (data.specimen_type or "").strip() or None
+    test.price = data.price
+    audit(db, user.username, "update", "lab_test", test.id, f"Lab test {code} updated", tenant_id(user))
     db.commit(); db.refresh(test)
     return row_dict(test)
 
@@ -652,7 +732,7 @@ def create_prescription(data: PrescriptionIn, db: Session = Depends(get_db), use
                               chief_complaint="Direct prescription (no consultation)", status="completed")
         db.add(encounter); db.flush()
     number = f"RX-{datetime.utcnow().strftime('%Y%m%d%H%M%S')}-{secrets.token_hex(2).upper()}"
-    prescription = Prescription(clinic_id=tenant_id(user), encounter_id=encounter.id, prescription_number=number, instructions=data.instructions)
+    prescription = Prescription(clinic_id=tenant_id(user), encounter_id=encounter.id, prescription_number=number, instructions=data.instructions, status="signed")
     db.add(prescription); db.flush()
     for item in data.items:
         if not item.get("medicine_text"):
@@ -700,6 +780,23 @@ def create_medicine(data: MedicineIn, db: Session = Depends(get_db), user: User 
     medicine = Medicine(clinic_id=tenant_id(user), **data.model_dump())
     db.add(medicine); db.flush()
     audit(db, user.username, "create", "medicine", medicine.id, f"Medicine {medicine.brand_name} added", tenant_id(user))
+    db.commit(); db.refresh(medicine)
+    return row_dict(medicine)
+
+
+@app.put("/api/v1/medicines/{medicine_id}")
+def update_medicine(medicine_id: str, data: MedicineUpdate, db: Session = Depends(get_db), user: User = Depends(current_user)):
+    medicine = scoped(db, Medicine, user).filter(Medicine.id == medicine_id).first()
+    if not medicine: raise HTTPException(404, "Medicine not found")
+    sku = data.sku.strip()
+    if scoped(db, Medicine, user).filter(Medicine.sku == sku, Medicine.id != medicine.id).first():
+        raise HTTPException(409, "SKU already exists")
+    medicine.sku = sku; medicine.brand_name = data.brand_name.strip()
+    medicine.generic_name = (data.generic_name or "").strip() or None
+    medicine.strength = (data.strength or "").strip() or None
+    medicine.dosage_form = (data.dosage_form or "").strip() or None
+    medicine.mrp = data.mrp; medicine.selling_rate = data.selling_rate; medicine.expiry_date = data.expiry_date
+    audit(db, user.username, "update", "medicine", medicine.id, f"Medicine {medicine.brand_name} updated", tenant_id(user))
     db.commit(); db.refresh(medicine)
     return row_dict(medicine)
 
