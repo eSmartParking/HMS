@@ -156,6 +156,12 @@ td small { display: block; color: #667085; margin-top: 3px; }
 .receipt table th { background: #fff; }
 .receipt-total { display: grid; grid-template-columns: 1fr auto; gap: 6px; border-top: 1px solid #dfe6ef; margin-top: 10px; padding-top: 10px; }
 .receipt-total b { text-align: right; }
+/* Printing a bill prints only the bill, not the page behind it. */
+@media print {
+  body * { visibility: hidden; }
+  #print-receipt, #print-receipt * { visibility: visible; }
+  #print-receipt { position: absolute; left: 0; top: 0; width: 100%; max-width: none; border: 0; }
+}
 .text-button { border: 0; background: transparent; color: #168a86; font-weight: 800; }
 .login-box form > .text-button { display: block; margin: 14px auto 0; text-decoration: underline; cursor: pointer; }
 .login-register { margin: 14px 0 0; text-align: center; color: #667085; }

@@ -210,7 +210,10 @@ class EncounterIn(BaseModel):
 
 
 class PrescriptionIn(BaseModel):
-    encounter_id: str
+    # Either an existing encounter, or a patient and doctor for a prescription without a consultation.
+    encounter_id: Optional[str] = None
+    patient_id: Optional[str] = None
+    practitioner_id: Optional[str] = None
     instructions: Optional[str] = None
     items: list[dict]
 
@@ -623,10 +626,23 @@ def prescriptions(db: Session = Depends(get_db), user: User = Depends(current_us
 
 @app.post("/api/v1/prescriptions")
 def create_prescription(data: PrescriptionIn, db: Session = Depends(get_db), user: User = Depends(current_user)):
-    encounter = scoped(db, Encounter, user).filter(Encounter.id == data.encounter_id).first()
-    if not encounter: raise HTTPException(404, "Encounter not found")
+    if not data.items:
+        raise HTTPException(422, "Prescription requires at least one medicine")
+    if data.encounter_id:
+        encounter = scoped(db, Encounter, user).filter(Encounter.id == data.encounter_id).first()
+        if not encounter: raise HTTPException(404, "Encounter not found")
+    else:
+        # No consultation was recorded: a minimal visit record is created so the prescription has a patient and doctor.
+        if not data.patient_id or not data.practitioner_id:
+            raise HTTPException(422, "Choose an encounter, or a patient and a doctor")
+        if not scoped(db, Patient, user).filter(Patient.id == data.patient_id).first(): raise HTTPException(404, "Patient not found")
+        if not scoped(db, Practitioner, user).filter(Practitioner.id == data.practitioner_id).first(): raise HTTPException(404, "Practitioner not found")
+        encounter = Encounter(clinic_id=tenant_id(user), patient_id=data.patient_id, practitioner_id=data.practitioner_id,
+                              encounter_number=f"ENC-{datetime.utcnow().strftime('%Y%m%d%H%M%S')}-{secrets.token_hex(2).upper()}",
+                              chief_complaint="Direct prescription (no consultation)", status="completed")
+        db.add(encounter); db.flush()
     number = f"RX-{datetime.utcnow().strftime('%Y%m%d%H%M%S')}-{secrets.token_hex(2).upper()}"
-    prescription = Prescription(clinic_id=tenant_id(user), encounter_id=data.encounter_id, prescription_number=number, instructions=data.instructions)
+    prescription = Prescription(clinic_id=tenant_id(user), encounter_id=encounter.id, prescription_number=number, instructions=data.instructions)
     db.add(prescription); db.flush()
     for item in data.items:
         if not item.get("medicine_text"):
