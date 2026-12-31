@@ -177,7 +177,8 @@ class ClinicRegistration(BaseModel):
 
 
 class PatientIn(BaseModel):
-    patient_number: str
+    # Left empty by the app: the server then issues a unique number such as CH-034821.
+    patient_number: Optional[str] = None
     first_name: str
     last_name: str
     date_of_birth: date
@@ -509,9 +510,18 @@ def patients(q: str = "", db: Session = Depends(get_db), user: User = Depends(cu
 
 @app.post("/api/v1/patients")
 def create_patient(data: PatientIn, db: Session = Depends(get_db), user: User = Depends(current_user)):
-    if scoped(db, Patient, user).filter(Patient.patient_number == data.patient_number).first():
-        raise HTTPException(409, "Patient number already exists")
-    patient = Patient(clinic_id=tenant_id(user), **data.model_dump())
+    number = (data.patient_number or "").strip()
+    if number:
+        if scoped(db, Patient, user).filter(Patient.patient_number == number).first():
+            raise HTTPException(409, "Patient number already exists")
+    else:
+        for _ in range(50):
+            number = f"CH-{secrets.randbelow(1_000_000):06d}"
+            if not scoped(db, Patient, user).filter(Patient.patient_number == number).first():
+                break
+        else:
+            raise HTTPException(503, "Could not issue a patient number. Please try again.")
+    patient = Patient(clinic_id=tenant_id(user), **{**data.model_dump(), "patient_number": number})
     db.add(patient); db.flush()
     audit(db, user.username, "create", "patient", patient.id, f"Patient {patient.patient_number} registered", tenant_id(user))
     db.commit(); db.refresh(patient)
