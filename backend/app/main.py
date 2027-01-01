@@ -1,4 +1,5 @@
 import base64
+import calendar
 import hashlib
 import hmac
 import json
@@ -922,6 +923,56 @@ def lab_result(order_id: str, data: LabResultIn, db: Session = Depends(get_db), 
     audit(db, user.username, "update", "lab_order", order.id, f"Lab status changed to {data.status}", tenant_id(user))
     db.commit(); db.refresh(order)
     return row_dict(order)
+
+
+# India's National Immunization Schedule (Universal Immunization Programme), routine doses only.
+# Not included: Japanese Encephalitis (endemic districts only), Vitamin A, and vaccines for pregnant women.
+IMMUNIZATION_SCHEDULE = [
+    ("At birth", "days", 0, ["BCG", "OPV-0", "Hepatitis B (birth dose)"]),
+    ("6 weeks", "days", 42, ["OPV-1", "Pentavalent-1", "Rotavirus-1", "fIPV-1", "PCV-1"]),
+    ("10 weeks", "days", 70, ["OPV-2", "Pentavalent-2", "Rotavirus-2"]),
+    ("14 weeks", "days", 98, ["OPV-3", "Pentavalent-3", "Rotavirus-3", "fIPV-2", "PCV-2"]),
+    ("9 months", "months", 9, ["Measles-Rubella-1", "PCV booster", "fIPV-3"]),
+    ("16 months", "months", 16, ["Measles-Rubella-2", "DPT booster-1", "OPV booster"]),
+    ("5 years", "months", 60, ["DPT booster-2"]),
+    ("10 years", "months", 120, ["Td (10 years)"]),
+    ("16 years", "months", 192, ["Td (16 years)"]),
+]
+
+
+def schedule_due_date(born: date, unit: str, amount: int) -> date:
+    if unit == "days":
+        return born + timedelta(days=amount)
+    year = born.year + (born.month - 1 + amount) // 12
+    month = (born.month - 1 + amount) % 12 + 1
+    return date(year, month, min(born.day, calendar.monthrange(year, month)[1]))
+
+
+@app.get("/api/v1/vaccinations/schedule")
+def vaccination_schedule(user: User = Depends(current_user)):
+    return [{"age": label, "vaccines": names} for label, _, _, names in IMMUNIZATION_SCHEDULE]
+
+
+@app.post("/api/v1/vaccinations/schedule/{patient_id}")
+def generate_vaccination_schedule(patient_id: str, db: Session = Depends(get_db), user: User = Depends(current_user)):
+    """Add the patient's remaining scheduled doses. Doses already past or already listed are left out."""
+    patient = scoped(db, Patient, user).filter(Patient.id == patient_id).first()
+    if not patient: raise HTTPException(404, "Patient not found")
+    listed = {v.vaccine_name for v in scoped(db, Vaccination, user).filter(Vaccination.patient_id == patient.id).all()}
+    today = date.today()
+    created = skipped = 0
+    for _, unit, amount, names in IMMUNIZATION_SCHEDULE:
+        due = schedule_due_date(patient.date_of_birth, unit, amount)
+        for name in names:
+            if due < today or name in listed:
+                skipped += 1
+                continue
+            db.add(Vaccination(clinic_id=tenant_id(user), patient_id=patient.id, vaccine_name=name, due_date=due))
+            created += 1
+    if created:
+        audit(db, user.username, "create", "vaccination", patient.id, f"{created} scheduled doses added for {patient.patient_number}", tenant_id(user))
+    db.commit()
+    return {"created": created, "skipped": skipped}
 
 
 @app.get("/api/v1/vaccinations")
