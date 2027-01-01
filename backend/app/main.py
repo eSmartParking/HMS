@@ -24,7 +24,7 @@ from .clinic_identity import LEGACY_CODE, LEGACY_SUBDOMAIN, PRIMARY_CODE, PRIMAR
 from .models import (
     Appointment, AuditEvent, Department, Encounter, Invoice, LabOrder, LabTest,
     Medicine, Patient, Payment, Practitioner, Prescription, PrescriptionItem,
-    Sale, SaleItem, User, Clinic, StaffIdentity,
+    Sale, SaleItem, User, Clinic, StaffIdentity, Vaccination,
 )
 from .supabase_auth import load_config, verified_identity, verified_subject
 
@@ -305,6 +305,16 @@ class MedicineUpdate(BaseModel):
     mrp: float = Field(default=0, ge=0)
     selling_rate: float = Field(default=0, ge=0)
     expiry_date: Optional[date] = None
+
+
+class VaccinationUpdate(BaseModel):
+    vaccine_name: str = Field(min_length=1, max_length=120)
+    due_date: date
+    notes: Optional[str] = None
+
+
+class VaccinationIn(VaccinationUpdate):
+    patient_id: str
 
 
 class StockAdjustmentIn(BaseModel):
@@ -912,6 +922,61 @@ def lab_result(order_id: str, data: LabResultIn, db: Session = Depends(get_db), 
     audit(db, user.username, "update", "lab_order", order.id, f"Lab status changed to {data.status}", tenant_id(user))
     db.commit(); db.refresh(order)
     return row_dict(order)
+
+
+@app.get("/api/v1/vaccinations")
+def vaccinations(db: Session = Depends(get_db), user: User = Depends(current_user)):
+    return [row_dict(r) for r in scoped(db, Vaccination, user).order_by(Vaccination.due_date).all()]
+
+
+@app.post("/api/v1/vaccinations")
+def create_vaccination(data: VaccinationIn, db: Session = Depends(get_db), user: User = Depends(current_user)):
+    if not scoped(db, Patient, user).filter(Patient.id == data.patient_id).first(): raise HTTPException(404, "Patient not found")
+    row = Vaccination(clinic_id=tenant_id(user), patient_id=data.patient_id, vaccine_name=data.vaccine_name.strip(),
+                      due_date=data.due_date, notes=(data.notes or "").strip() or None)
+    db.add(row); db.flush()
+    audit(db, user.username, "create", "vaccination", row.id, f"{row.vaccine_name} due {row.due_date}", tenant_id(user))
+    db.commit(); db.refresh(row)
+    return row_dict(row)
+
+
+def own_vaccination(db: Session, user: User, vaccination_id: str) -> Vaccination:
+    row = scoped(db, Vaccination, user).filter(Vaccination.id == vaccination_id).first()
+    if not row: raise HTTPException(404, "Vaccination not found")
+    return row
+
+
+@app.put("/api/v1/vaccinations/{vaccination_id}")
+def update_vaccination(vaccination_id: str, data: VaccinationUpdate, db: Session = Depends(get_db), user: User = Depends(current_user)):
+    row = own_vaccination(db, user, vaccination_id)
+    if row.due_date != data.due_date:
+        row.reminded_at = None  # a reminder sent for the old date no longer counts
+    row.vaccine_name = data.vaccine_name.strip(); row.due_date = data.due_date
+    row.notes = (data.notes or "").strip() or None
+    audit(db, user.username, "update", "vaccination", row.id, f"{row.vaccine_name} due {row.due_date}", tenant_id(user))
+    db.commit(); db.refresh(row)
+    return row_dict(row)
+
+
+@app.patch("/api/v1/vaccinations/{vaccination_id}/status")
+def vaccination_status(vaccination_id: str, status: str = Query(...), db: Session = Depends(get_db), user: User = Depends(current_user)):
+    row = own_vaccination(db, user, vaccination_id)
+    if status not in {"due", "given"}: raise HTTPException(422, "Invalid status")
+    row.status = status
+    row.given_date = date.today() if status == "given" else None
+    audit(db, user.username, "update", "vaccination", row.id, f"{row.vaccine_name} marked {status}", tenant_id(user))
+    db.commit(); db.refresh(row)
+    return row_dict(row)
+
+
+@app.patch("/api/v1/vaccinations/{vaccination_id}/reminded")
+def vaccination_reminded(vaccination_id: str, db: Session = Depends(get_db), user: User = Depends(current_user)):
+    """Records that staff opened a WhatsApp reminder; the message itself is sent from the clinic's own WhatsApp."""
+    row = own_vaccination(db, user, vaccination_id)
+    row.reminded_at = datetime.utcnow()
+    audit(db, user.username, "remind", "vaccination", row.id, f"WhatsApp reminder opened for {row.vaccine_name}", tenant_id(user))
+    db.commit(); db.refresh(row)
+    return row_dict(row)
 
 
 @app.get("/api/v1/invoices")

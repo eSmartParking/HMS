@@ -74,13 +74,13 @@ function App() {
 
   const allTabs = [
     ['workflow','Care workflow'], ['dashboard','Overview'], ['patients','Patients'], ['appointments','Appointments'], ['encounters','Consultation'],
-    ['prescriptions','Prescriptions'], ['pharmacy','Pharmacy'], ['lab','Laboratory'], ['billing','Billing'], ['reports','Reports'], ['audit','Audit'], ['setup','Setup']
+    ['prescriptions','Prescriptions'], ['pharmacy','Pharmacy'], ['lab','Laboratory'], ['billing','Billing'], ['vaccinations','Vaccinations'], ['reports','Reports'], ['audit','Audit'], ['setup','Setup']
   ];
   const roleTabs: Record<string,string[]> = {
-    doctor:['workflow','dashboard','patients','appointments','encounters','prescriptions','lab','billing','reports'],
+    doctor:['workflow','dashboard','patients','appointments','encounters','prescriptions','lab','billing','vaccinations','reports'],
     pharmacist:['workflow','dashboard','patients','pharmacy','billing','reports'],
     lab:['workflow','dashboard','patients','lab','reports'],
-    admin:['workflow','dashboard','patients','appointments','encounters','prescriptions','pharmacy','lab','billing','reports','audit','setup']
+    admin:['workflow','dashboard','patients','appointments','encounters','prescriptions','pharmacy','lab','billing','vaccinations','reports','audit','setup']
   };
   const tabs=allTabs.filter(([id])=>{const role=user?.role;return role ? (roleTabs[role]?.includes(id) || role==='admin') : false;});
 
@@ -112,13 +112,14 @@ function App() {
         {tab === 'reports' && <Reports api={api} />}
         {tab === 'audit' && <Audit api={api} />}
         {tab === 'setup' && <Setup api={api} />}
+        {tab === 'vaccinations' && <Vaccinations api={api} />}
         {tab === 'workflow' && <CareWorkflow api={api} activePatient={activePatient} setActivePatient={setActivePatient} setTab={setTab} />}
       </div>
     </section>
   </main>;
 }
 
-function icon(id:string) { const map:Dict={workflow:'→',dashboard:'⌂',patients:'♙',appointments:'▦',encounters:'⌕',prescriptions:'Rx',pharmacy:'✚',lab:'⚗',billing:'₹',reports:'▥',audit:'✓',setup:'⚙'}; return map[id]; }
+function icon(id:string) { const map:Dict={workflow:'→',dashboard:'⌂',patients:'♙',appointments:'▦',encounters:'⌕',prescriptions:'Rx',pharmacy:'✚',lab:'⚗',billing:'₹',reports:'▥',audit:'✓',setup:'⚙',vaccinations:'✚'}; return map[id]; }
 
 function AuthConfigurationError() {
   return <main className="login-page"><section className="login-box"><div className="login-box-inner">
@@ -603,6 +604,33 @@ function CareWorkflow({api,activePatient,setActivePatient,setTab}:{api:(p:string
    </div>
  </Page>;
 }
+const VACCINES=['BCG','Hepatitis B','OPV','IPV','Pentavalent','Rotavirus','PCV','Measles-Rubella','MMR','Typhoid','Hepatitis A','Varicella','DPT booster','Td','Influenza','HPV'];
+function Vaccinations({api}:{api:(p:string,o?:RequestInit)=>Promise<any>}) {
+  const [rows,setRows]=useState<Dict[]>([]); const [patients,setPatients]=useState<Dict[]>([]);
+  const [show,setShow]=useState(false); const [edit,setEdit]=useState<Dict|null>(null); const [error,setError]=useState(''); const [filter,setFilter]=useState('pending');
+  async function load(){setRows(await api('/vaccinations'));setPatients(await api('/patients'));} useEffect(()=>{load()},[]);
+  const now=new Date(); const today=`${now.getFullYear()}-${String(now.getMonth()+1).padStart(2,'0')}-${String(now.getDate()).padStart(2,'0')}`;
+  const clinicName=JSON.parse(localStorage.getItem('hms_clinic')||'null')?.name||'the clinic';
+  const niceDate=(d:string)=>{const [y,m,day]=d.split('-').map(Number);return new Date(y,m-1,day).toLocaleDateString('en-IN',{day:'numeric',month:'short',year:'numeric'});};
+  const state=(r:Dict)=>r.status==='given'?'given':r.due_date<today?'overdue':r.due_date===today?'due_today':'upcoming';
+  async function submit(e:React.FormEvent<HTMLFormElement>){e.preventDefault();setError('');const d:Dict=Object.fromEntries(new FormData(e.currentTarget) as any);try{await api(edit?`/vaccinations/${edit.id}`:'/vaccinations',{method:edit?'PUT':'POST',body:JSON.stringify(d)});setShow(false);setEdit(null);load();}catch(err:any){setError(err.message);}}
+  async function setStatus(id:string,value:string){await api(`/vaccinations/${id}/status?status=${value}`,{method:'PATCH'});load();}
+  // Opens the clinic's own WhatsApp with the message typed; staff press Send there.
+  function remind(r:Dict,p:Dict){
+    const text=`Reminder from ${clinicName}: ${p.first_name} ${p.last_name}'s ${r.vaccine_name} vaccination is due on ${niceDate(r.due_date)}. Please visit the clinic.`;
+    window.open(`https://wa.me/91${p.phone}?text=${encodeURIComponent(text)}`,'_blank','noopener');
+    api(`/vaccinations/${r.id}/reminded`,{method:'PATCH'}).then(load).catch(()=>{});
+  }
+  const shown=rows.filter(r=>filter==='all'||(filter==='given'?r.status==='given':r.status!=='given'));
+  const pending=rows.filter(r=>r.status!=='given');
+  return <Page title="Vaccinations" action={<button className="primary" onClick={()=>{setError('');setEdit(null);setShow(true)}}>＋ Add vaccination due</button>}>
+    <div className="metric-grid mini"><article><div className="metric-icon">!</div><div><span>Overdue</span><strong>{pending.filter(r=>r.due_date<today).length}</strong></div></article><article><div className="metric-icon">◷</div><div><span>Due today</span><strong>{pending.filter(r=>r.due_date===today).length}</strong></div></article><article><div className="metric-icon">▦</div><div><span>Upcoming</span><strong>{pending.filter(r=>r.due_date>today).length}</strong></div></article></div>
+    <div className="toolbar"><select aria-label="Show" value={filter} onChange={e=>setFilter(e.target.value)}><option value="pending">Pending</option><option value="given">Given</option><option value="all">All</option></select></div>
+    <Table columns={[['Patient','patient'],['Mobile','mobile'],['Vaccine','vaccine_name'],['Due date','due'],['Status','state'],['Reminder','reminded'],['Action','action']]} rows={shown.map(r=>{const p=patients.find(x=>x.id===r.patient_id);const phoneOk=/^[0-9]{10}$/.test(p?.phone||'');return {id:r.id,patient:p?`${p.patient_number} · ${p.first_name} ${p.last_name}`:'—',mobile:p?.phone||'—',vaccine_name:r.vaccine_name,due:niceDate(r.due_date),state:<Status value={state(r)}/>,reminded:r.reminded_at?`Opened ${new Date(r.reminded_at+'Z').toLocaleDateString('en-IN')}`:'—',action:<div className="table-actions">{r.status!=='given'&&<button disabled={!p||!phoneOk} title={phoneOk?'Open WhatsApp with the reminder':'No valid mobile number'} onClick={()=>p&&remind(r,p)}>WhatsApp</button>}{r.status!=='given'?<button onClick={()=>setStatus(r.id,'given')}>Mark given</button>:<button onClick={()=>setStatus(r.id,'due')}>Undo</button>}<button onClick={()=>{setError('');setEdit(r);setShow(true)}}>Edit</button></div>};})}/>
+    {show&&<Modal title={edit?'Edit vaccination':'Add vaccination due'} close={()=>setShow(false)}><form className="grid-form" onSubmit={submit}>{!edit&&<div className="span"><Select label="Patient" name="patient_id" options={patients.map(p=>[p.id,`${p.patient_number} · ${p.first_name} ${p.last_name}`])} required/></div>}<label>Vaccine<input name="vaccine_name" list="vaccine-names" defaultValue={edit?.vaccine_name||''} maxLength={120} required/><datalist id="vaccine-names">{VACCINES.map(v=><option key={v} value={v}/>)}</datalist></label><Field label="Due date" name="due_date" type="date" value={edit?.due_date} required/><div className="span"><label>Notes<textarea name="notes" defaultValue={edit?.notes||''}/></label></div>{error&&<div className="error span" role="alert">{error}</div>}<button className="primary span">Save</button></form></Modal>}
+  </Page>;
+}
+
 function Setup({api}:{api:(p:string,o?:RequestInit)=>Promise<any>}) {
   const [depts,setDepts]=useState<Dict[]>([]); const [pracs,setPracs]=useState<Dict[]>([]); const [tests,setTests]=useState<Dict[]>([]);
   const [show,setShow]=useState(''); const [error,setError]=useState(''); const [editing,setEditing]=useState<Dict|null>(null);

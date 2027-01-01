@@ -208,3 +208,16 @@ class Clinic(Base):
     name = Column(String, nullable=False)
     subdomain = Column(String, unique=True, nullable=False)
     is_active = Column(Boolean, default=True)
+
+class Vaccination(Base):
+    __tablename__ = "vaccinations"
+    id = Column(String, primary_key=True, default=uid)
+    clinic_id = Column(String, ForeignKey("clinics.id"), nullable=True)
+    patient_id = Column(String, ForeignKey("patients.id"), nullable=False)
+    vaccine_name = Column(String, nullable=False)
+    due_date = Column(Date, nullable=False)
+    status = Column(String, default="due")
+    given_date = Column(Date)
+    notes = Column(Text)
+    reminded_at = Column(DateTime)
+    created_at = Column(DateTime, default=datetime.utcnow)
